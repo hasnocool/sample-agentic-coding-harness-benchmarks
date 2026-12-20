@@ -46,6 +46,7 @@ import yaml
 
 from bedrock_pricing import cost_usd as _bedrock_cost_usd
 from dataset_loader import Dataset, DatasetError, Task, load_dataset
+from nvidia_api import NvidiaApiError, probe_model
 from runner_config import (
     DEFAULT_API_KEY,
     RunnerConfig,
@@ -120,10 +121,12 @@ def _skill_path(config: RunnerConfig) -> Path:
 # endpoint pi reads a "vllm" block from its models.json; for Amazon Bedrock pi
 # has a native provider backed by the bundled AWS SDK bedrock-runtime client.
 PI_PROVIDER_VLLM = "vllm"
+PI_PROVIDER_NVIDIA = "nvidia"
 PI_PROVIDER_BEDROCK = "amazon-bedrock"
 # omp uses the same provider ids as pi; named separately so the two agents can
 # diverge without a silent coupling.
 OMP_PROVIDER_VLLM = "vllm"
+OMP_PROVIDER_NVIDIA = "nvidia"
 OMP_PROVIDER_BEDROCK = "amazon-bedrock"
 
 # kiro-cli binary and the parsers for the one-line summary it prints on stderr at
@@ -537,12 +540,14 @@ def _write_pi_models_json(config: RunnerConfig, agent_dir: Path) -> None:
         agent_dir: The per-run pi agent dir to write ``models.json`` into.
     """
     # pi's baseUrl expects the OpenAI-compatible root ending in /v1.
-    base = config.endpoint.rstrip("/")
+    base = (config.resolved_endpoint() or "").rstrip("/")
     base_url = base if base.endswith("/v1") else f"{base}/v1"
+    provider = PI_PROVIDER_NVIDIA if config.is_nvidia else PI_PROVIDER_VLLM
+    provider_label = "NVIDIA" if config.is_nvidia else "vLLM"
     window = config.context_window or 200000
     models_json = {
         "providers": {
-            "vllm": {
+            provider: {
                 "baseUrl": base_url,
                 "api": "openai-completions",
                 "apiKey": config.resolved_api_key(),
@@ -553,8 +558,8 @@ def _write_pi_models_json(config: RunnerConfig, agent_dir: Path) -> None:
                 "models": [
                     {
                         "id": config.model,
-                        "name": f"vLLM: {config.model}",
-                        "reasoning": False,
+                        "name": f"{provider_label}: {config.model}",
+                        "reasoning": config.is_nvidia,
                         "input": ["text"],
                         "contextWindow": window,
                         "maxTokens": config.max_output_tokens,
@@ -635,19 +640,21 @@ def _write_omp_config(config: RunnerConfig, agent_dir: Path) -> None:
         config: The runner config (endpoint, model, window, output cap).
         agent_dir: The per-run omp agent dir to write both files into.
     """
-    base = config.endpoint.rstrip("/")
+    base = (config.resolved_endpoint() or "").rstrip("/")
     base_url = base if base.endswith("/v1") else f"{base}/v1"
+    provider = OMP_PROVIDER_NVIDIA if config.is_nvidia else OMP_PROVIDER_VLLM
+    provider_label = "NVIDIA" if config.is_nvidia else "vLLM"
     window = config.context_window or 200000
     models_yml = {
         "providers": {
-            OMP_PROVIDER_VLLM: {
+            provider: {
                 "baseUrl": base_url,
                 "api": "openai-completions",
                 "apiKey": config.resolved_api_key(),
                 "models": [
                     {
                         "id": config.model,
-                        "name": f"vLLM: {config.model}",
+                        "name": f"{provider_label}: {config.model}",
                         "contextWindow": window,
                         "maxTokens": config.max_output_tokens,
                         "cost": {
@@ -727,6 +734,8 @@ def _build_omp_cmd(config: RunnerConfig, prompt: str) -> list[str]:
     )
     if config.is_bedrock:
         model = f"{OMP_PROVIDER_BEDROCK}/{model_to_wire_id(config.model)}"
+    elif config.is_nvidia:
+        model = f"{OMP_PROVIDER_NVIDIA}/{config.model}"
     else:
         model = f"{OMP_PROVIDER_VLLM}/{config.model}"
     # A trailing "--" ends option parsing so the prompt is always treated as the
@@ -949,11 +958,14 @@ def _build_pi_cmd(config: RunnerConfig, prompt: str) -> list[str]:
     """
     if config.is_bedrock:
         # pi resolves the Bedrock inference profile itself, so pass the clean
-        # wire id (region prefix kept, harness "[1m]" hint stripped). For vLLM the
-        # served-model-name is used verbatim.
+        # wire id (region prefix kept, harness "[1m]" hint stripped).
         provider = PI_PROVIDER_BEDROCK
         model = model_to_wire_id(config.model)
+    elif config.is_nvidia:
+        provider = PI_PROVIDER_NVIDIA
+        model = config.model
     else:
+        # The self-hosted vLLM served-model-name is used verbatim.
         provider = PI_PROVIDER_VLLM
         model = config.model
     return [
@@ -2476,7 +2488,7 @@ def _build_strands_cmd(config: RunnerConfig, prompt: str) -> list[str]:
     if config.is_bedrock:
         cmd += ["--aws-region", config.resolved_region() or ""]
     else:
-        cmd += ["--endpoint", config.endpoint or ""]
+        cmd += ["--endpoint", config.resolved_endpoint() or ""]
     if config.context_window > 0:
         cmd += ["--context-window", str(config.context_window)]
     if config.is_strands_harness:
@@ -3127,7 +3139,9 @@ def _save_metrics(
     token_accounting_warning = _check_token_accounting(
         metrics, config.agent, f"[task={task.id}]"
     )
-    include_vllm = not config.is_bedrock
+    # NVIDIA is a hosted API, not a vLLM server. Keep server telemetry limited
+    # to the generic endpoint route that is used by the local vLLM/LiteLLM paths.
+    include_vllm = config.provider == "endpoint"
     record = {
         "task": task.id,
         "repo": task.repo,
@@ -3141,7 +3155,11 @@ def _save_metrics(
         # Recorded so a result self-identifies its skill regardless of folder path.
         "skill": config.skill,
         "provider": config.provider,
-        "endpoint": config.endpoint if not config.is_bedrock else None,
+        "endpoint": (
+            config.resolved_endpoint()
+            if config.provider in {"endpoint", "nvidia"}
+            else None
+        ),
         "aws_region": config.resolved_region() if config.is_bedrock else None,
         # Serving provenance: the hardware and how the model was served. Grouped
         # in one block rather than scattered top-level fields. context_window is
@@ -3331,10 +3349,12 @@ def _run_task(
                 run_kind,
                 config.max_turns,
             )
-        # vLLM Prometheus scraping only applies to an HTTP endpoint; Amazon
-        # Bedrock exposes no such surface, so skip it and leave the block marked
-        # unavailable. metrics_endpoint is None for provider=bedrock.
-        metrics_endpoint = config.endpoint if not config.is_bedrock else None
+        # vLLM Prometheus scraping applies only to the generic endpoint route.
+        # NVIDIA is hosted and exposes no vLLM server metrics endpoint; Bedrock
+        # likewise has no vLLM metrics surface.
+        metrics_endpoint = (
+            config.resolved_endpoint() if config.provider == "endpoint" else None
+        )
         # Snapshot vLLM's full server-wide metrics surface as tightly around the
         # claude -p call as possible. Each delta is this run's activity ONLY if
         # the run is the sole traffic on the endpoint (see _snapshot_vllm_metrics).
@@ -3998,7 +4018,7 @@ def _run(
     target = (
         f"Amazon Bedrock ({config.resolved_region()})"
         if config.is_bedrock
-        else config.endpoint
+        else config.resolved_endpoint()
     )
     logger.info(
         "Running %s task(s) with model=%s against %s (concurrency=%s)",
@@ -4086,7 +4106,7 @@ def _parse_args() -> argparse.Namespace:
     CLI flags override the corresponding runner-config fields.
     """
     parser = argparse.ArgumentParser(
-        description="Run the SWE benchmark headless via claude -p and the /swe skill.",
+        description="Run the SWE benchmark headless through a configured coding agent and provider.",
         epilog=(
             "Examples:\n"
             "  uv run scripts/run-swe-headless.py --config config/runner.example.yaml\n"
@@ -4103,8 +4123,9 @@ def _parse_args() -> argparse.Namespace:
         "Code, 'pi' for the pi coding agent, 'omp' for oh-my-pi, 'kiro' for "
         "kiro-cli, 'codex' for OpenAI Codex, 'strands' for a Strands Agents "
         "SDK agent, 'strands-harness' for the Strands create_harness agent). "
-        "All support provider=bedrock; "
-        "all except kiro also support provider=endpoint.",
+        "provider=bedrock is available to supported agents; provider=endpoint "
+        "supports custom OpenAI/Anthropic endpoints; provider=nvidia is limited "
+        "to pi, omp, strands, and strands-harness.",
     )
     parser.add_argument(
         "--skill",
@@ -4115,8 +4136,8 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--provider",
-        help="Override: routing provider ('endpoint' for a base URL, 'bedrock' "
-        "for native Amazon Bedrock)",
+        help="Override: routing provider ('endpoint' for a custom base URL, "
+        "'bedrock' for native Amazon Bedrock, or 'nvidia' for NVIDIA hosted NIM)",
     )
     parser.add_argument("--endpoint", help="Override: API endpoint base URL")
     parser.add_argument(
@@ -4269,6 +4290,26 @@ def main() -> None:
     if args.dry_run:
         _dry_run(config, dataset, tasks)
         return
+
+    # The shell orchestrator probes NVIDIA before clearing old artifacts. Keep
+    # this second guard here as well so direct Python invocations cannot bypass
+    # model availability and function-calling verification.
+    if config.is_nvidia:
+        try:
+            probe = probe_model(
+                config.model or "",
+                api_key=config.resolved_api_key(),
+                endpoint=config.resolved_endpoint() or "",
+            )
+        except NvidiaApiError as exc:
+            logger.error("NVIDIA API preflight failed: %s", exc)
+            sys.exit(1)
+        logger.info(
+            "NVIDIA API preflight passed: model=%s tool_call_verified=%s",
+            probe["model"],
+            probe["tool_call_verified"],
+        )
+
     if config.is_strands:
         try:
             _require_strands_sdk(harness=config.is_strands_harness)

@@ -1,10 +1,11 @@
-# Harness reference (shared across all three paths)
+# Harness reference (shared across all four paths)
 
-This is the shared operational reference for the benchmark harness. The **dataset format**, the **dataset loader**, the **runner config**, the way the **harness invokes `claude -p`**, the **metrics file**, and the **judge** are identical no matter which of the three hosting paths you use. The path-specific setup (how `claude -p` actually reaches the model) lives in the per-path guides:
+This is the shared operational reference for the benchmark harness. The **dataset format**, **dataset loader**, **runner config**, **metrics file**, and **judge** are shared across all four provider paths. Agent invocation varies by selected coding agent; NVIDIA uses pi, oh-my-pi, or Strands over OpenAI Chat Completions. Path-specific setup lives in the per-path guides:
 
 - [Path 1 - Anthropic models directly on Amazon Bedrock](path-anthropic-on-bedrock.md)
 - [Path 2 - open-weight models on Amazon Bedrock via a LiteLLM proxy](path-open-weight-on-bedrock-litellm.md)
 - [Path 3 - self-hosted open-weight models on EC2 with vLLM](path-self-hosted-vllm.md)
+- [Path 4 - NVIDIA hosted NIM API](path-nvidia-api.md)
 
 Start at the [top-level README](../README.md) for the concepts and to pick a path.
 
@@ -139,7 +140,7 @@ It exits non-zero and logs the validation error if the file is invalid.
 
 The dataset says *what* to run; the runner config says *how* to run it. It is a small YAML file ([config/runner.example.yaml](../config/runner.example.yaml)) holding the run-time parameters: which provider, endpoint, and model to drive, which dataset to run, where artifacts go, and how `claude -p` is invoked. [scripts/runner_config.py](../scripts/runner_config.py) parses it into a validated Pydantic `RunnerConfig`.
 
-The harness reaches models two ways, selected by the `provider` field: through an OpenAI/Anthropic-compatible **`endpoint`** (a local vLLM server, a LiteLLM proxy, a gateway, or the Anthropic API -- the default), or directly on **Amazon Bedrock** (`provider: bedrock`). Which one each hosting path uses is spelled out in that path's guide.
+The harness reaches models through a generic OpenAI-compatible **`endpoint`**, native **Amazon Bedrock** (`provider: bedrock`), or NVIDIA's hosted **Chat Completions API** (`provider: nvidia`). The end-to-end shell orchestrator performs the NVIDIA credential/model/tool-call probe; provider/agent protocol compatibility is validated before a task starts.
 
 Every field can be overridden on the command line, and **CLI flags always win over the file**, so a committed config stays the reusable default while one-off runs stay flexible.
 
@@ -150,7 +151,10 @@ Every field can be overridden on the command line, and **CLI flags always win ov
 ```bash
 cd benchmarks
 cp config/runner.example.yaml config/runner.yaml
-# then edit config/runner.yaml: set your endpoint (and api_key if needed)
+# then edit config/runner.yaml: set your endpoint if using provider=endpoint.
+# For provider=nvidia export NVIDIA_API_KEY; the E2E wrapper supplies the hosted
+# endpoint. Direct run-swe-headless.py calls must pass
+# --endpoint https://integrate.api.nvidia.com or set endpoint: null in runner.yaml.
 ```
 
 `config/runner.yaml` is gitignored, so your local endpoint and key never get committed. Keep `config/runner.example.yaml` as the checked-in, documented template; point the harness at your copy with `--config config/runner.yaml`. Leave `settings_file` commented out unless you specifically need the options in the vLLM settings file -- the harness synthesizes routing from `endpoint` and `api_key` on its own.
@@ -166,11 +170,12 @@ CLI flags always win, so you can still pin `model`/`dataset` in the file if you 
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `agent` | str | `claude` | Coding agent that drives the task: `claude` (Claude Code, `claude -p`) or `pi` (the pi coding agent, `pi -p --mode json`). The `/swe2` task, the six artifacts, and the judge are identical either way -- only the agent binary and its invocation differ. Both agents support `provider: endpoint` (vLLM/gateway) and `provider: bedrock` (native Amazon Bedrock). See [Choosing the agent](#choosing-the-agent). |
-| `provider` | str | `endpoint` | How the agent reaches the model: `endpoint` (a base URL) or `bedrock` (native Amazon Bedrock). |
-| `endpoint` | str | -- | Base URL of the OpenAI/Anthropic-compatible endpoint the model is served on. Required for `provider: endpoint`; ignored for `provider: bedrock`. |
-| `model` | str | -- | Model name/id passed to `claude --model`. For `provider: bedrock` this is a Bedrock model id or inference profile (e.g. `us.anthropic.claude-opus-4-8`); the harness strips the vendor/region prefix and any `[...]` suffix to derive the `{model-name}` artifact top-level folder (so `us.anthropic.claude-opus-4-8` writes under `claude-opus-4-8/`). Usually supplied with `--model` rather than pinned in the file; required from one source or the other. |
-| `api_key` | str | `local` | API key sent to the endpoint (local servers ignore the value). `provider: endpoint` only. |
+| `agent` | str | `claude` | Coding agent that drives the task: `claude`, `pi`, `omp`, `codex`, `kiro`, `strands`, or `strands-harness`. NVIDIA supports only `pi`, `omp`, and the Strands agents because its hosted route is OpenAI Chat Completions. See [Choosing the agent](#choosing-the-agent). |
+| `provider` | str | `endpoint` | How the agent reaches the model: `endpoint`, `bedrock`, or `nvidia` (NVIDIA hosted NIM Chat Completions). |
+| `endpoint` | str | -- | Base URL of the OpenAI-compatible endpoint. Required for `provider: endpoint`; NVIDIA defaults to `https://integrate.api.nvidia.com`; ignored for Bedrock. |
+| `model` | str | -- | Model ID passed to the selected agent. NVIDIA model IDs retain their full namespace for API requests; only the artifact folder drops the leading `nvidia/`. Usually supplied with `--model`; required from one source or the other. |
+| `api_key` | str | `local` | Literal key sent to a generic endpoint. NVIDIA credentials are read from `NVIDIA_API_KEY` instead; never commit a secret. |
+| `api_key_env` | str | -- | Optional environment variable name for an endpoint key. NVIDIA defaults to `NVIDIA_API_KEY`. |
 | `aws_region` | str | -- | AWS region for `provider: bedrock` (e.g. `us-east-1`). Falls back to `AWS_REGION` / `AWS_DEFAULT_REGION` from the environment when unset. |
 | `dataset` | str | -- | Path to the dataset YAML (relative to `benchmarks/`). Usually supplied with `--dataset` rather than pinned in the file; required from one source or the other. |
 | `output_dir` | str | `swe-benchmark-data` | Directory (under `benchmarks/`) where the `/swe` skill writes artifacts. |

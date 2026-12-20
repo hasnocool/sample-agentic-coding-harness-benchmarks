@@ -120,12 +120,16 @@ DEFAULT_AUTO_COMPACT_FRACTION = 0.9
 # and names a Bedrock model id, so no base URL or api_key is used.
 PROVIDER_ENDPOINT = "endpoint"
 PROVIDER_BEDROCK = "bedrock"
+PROVIDER_NVIDIA = "nvidia"
+DEFAULT_NVIDIA_ENDPOINT = "https://integrate.api.nvidia.com"
+NVIDIA_API_KEY_ENV = "NVIDIA_API_KEY"
+NVIDIA_SUPPORTED_AGENTS = {"pi", "omp", "strands", "strands-harness"}
 # "kiro" routes through the kiro-cli agent's own managed (Bedrock-backed) models
 # via its AWS/Builder-ID/Google sign-in. There is no user-supplied base URL or
 # region to configure -- kiro-cli cannot target a self-hosted vLLM endpoint -- so
 # this provider is only valid with agent=kiro. See docs/kiro-cli-setup.md.
 PROVIDER_KIRO = "kiro"
-VALID_PROVIDERS = {PROVIDER_ENDPOINT, PROVIDER_BEDROCK, PROVIDER_KIRO}
+VALID_PROVIDERS = {PROVIDER_ENDPOINT, PROVIDER_BEDROCK, PROVIDER_NVIDIA, PROVIDER_KIRO}
 DEFAULT_PROVIDER = PROVIDER_ENDPOINT
 
 # Which coding agent drives the task. "claude" is Claude Code (`claude -p`);
@@ -266,6 +270,8 @@ def model_to_slug(model: str, *, normalize_dots: bool = False) -> str:
     """
     slug = _MODEL_SUFFIX_RE.sub("", model)
     slug = _BEDROCK_PREFIX_RE.sub("", slug)
+    if slug.startswith("nvidia/"):
+        slug = slug.split("/", 1)[1]
     slug = _MODEL_DATE_VERSION_RE.sub("", slug)
     if normalize_dots:
         slug = slug.replace(".", "-")
@@ -333,9 +339,9 @@ class RunnerConfig(BaseModel):
     # both; only the agent binary and how it is invoked differ. See VALID_AGENTS.
     agent: str = Field(
         default=DEFAULT_AGENT,
-        description="Coding agent that runs the task: 'claude' (Claude Code) or "
-        "'pi' (pi coding agent). Both support provider=endpoint or "
-        "provider=bedrock.",
+        description="Coding agent: 'claude', 'pi', 'omp', 'codex', 'kiro', "
+        "'strands', or 'strands-harness'. provider=nvidia supports pi, omp, "
+        "strands, and strands-harness only.",
     )
 
     # Which SWE skill to run: "swe2" (default, multi-agent fan-out) or "swe3"
@@ -353,21 +359,20 @@ class RunnerConfig(BaseModel):
     #       CLAUDE_CODE_USE_BEDROCK path; no base URL or api_key is used.
     provider: str = Field(
         default=DEFAULT_PROVIDER,
-        description="How claude -p reaches the model: 'endpoint' (base URL) or "
-        "'bedrock' (native Amazon Bedrock).",
+        description="Model routing: 'endpoint' (OpenAI/Anthropic-compatible base URL), "
+        "'bedrock' (native Amazon Bedrock), or 'nvidia' (NVIDIA hosted Chat Completions).",
     )
     endpoint: str | None = Field(
         default=None,
-        description="Base URL of the OpenAI/Anthropic-compatible endpoint "
-        "(e.g. http://127.0.0.1:8000). Required for provider=endpoint; ignored "
-        "for provider=bedrock.",
+        description="Base URL of an OpenAI-compatible endpoint. Required for "
+        "provider=endpoint; defaults to https://integrate.api.nvidia.com for "
+        "provider=nvidia when unset; ignored for provider=bedrock.",
     )
     model: str | None = Field(
         default=None,
-        description="Model name/id to pass to claude --model. For provider=bedrock "
-        "this is a Bedrock model id or inference profile (e.g. "
-        "us.anthropic.claude-opus-4-8). Left unset in the committed config so one "
-        "file serves every model; supply it with --model.",
+        description="Model ID for the selected coding agent. NVIDIA IDs retain "
+        "their full namespace (for example nvidia/nemotron-3.5-lightning-30b-a3b). "
+        "Left unset in the committed config; supply it with --model.",
     )
     api_key: str = Field(
         default=DEFAULT_API_KEY, description="API key sent to the endpoint."
@@ -489,6 +494,17 @@ class RunnerConfig(BaseModel):
         return self.provider == PROVIDER_BEDROCK
 
     @property
+    def is_nvidia(self) -> bool:
+        """True when the run targets NVIDIA's hosted NIM API."""
+        return self.provider == PROVIDER_NVIDIA
+
+    def resolved_endpoint(self) -> str | None:
+        """Return the configured endpoint, defaulting NVIDIA to its hosted API."""
+        if self.endpoint:
+            return self.endpoint
+        return DEFAULT_NVIDIA_ENDPOINT if self.is_nvidia else None
+
+    @property
     def is_pi(self) -> bool:
         """True when the pi coding agent drives the task (instead of Claude Code)."""
         return self.agent == AGENT_PI
@@ -585,31 +601,22 @@ class RunnerConfig(BaseModel):
         )
 
     def resolved_api_key(self) -> str:
-        """Return the API key to send to a provider=endpoint server.
-
-        Prefers the environment variable named by ``api_key_env``, so a real
-        gateway token stays out of the committed config file. Falls back to the
-        literal ``api_key``, whose ``local`` default is what a self-hosted vLLM
-        server expects and ignores.
-
-        Returns:
-            The API key to send to the endpoint.
-
-        Raises:
-            RunnerConfigError: If ``api_key_env`` names a variable that is unset
-                or empty. Silently falling back to the placeholder would send a
-                bogus key, and the agent would then fail with an authentication
-                error that never mentions the missing variable.
-        """
-        if not self.api_key_env:
+        """Resolve endpoint credentials without storing secrets in YAML."""
+        key_env = self.api_key_env or (NVIDIA_API_KEY_ENV if self.is_nvidia else None)
+        if not key_env:
             return self.api_key
-        value = os.environ.get(self.api_key_env)
+        value = os.environ.get(key_env)
         if not value:
+            if self.is_nvidia and key_env == NVIDIA_API_KEY_ENV:
+                raise RunnerConfigError(
+                    "provider=nvidia requires NVIDIA_API_KEY. Create an API key "
+                    "in the NVIDIA Developer portal and export NVIDIA_API_KEY "
+                    "before running the benchmark."
+                )
             raise RunnerConfigError(
-                f"api_key_env names '{self.api_key_env}', but that environment "
-                f"variable is unset or empty. Export it "
-                f"(export {self.api_key_env}=...) before the run, or remove "
-                "api_key_env to use the literal api_key value."
+                f"api_key_env names '{key_env}', but that environment variable "
+                f"is unset or empty. Export it (export {key_env}=...) before "
+                "the run, or remove api_key_env to use the literal api_key value."
             )
         return value
 
@@ -665,6 +672,13 @@ class RunnerConfig(BaseModel):
                 "drives Kiro's managed models (no endpoint/bedrock routing), and no "
                 "other agent uses provider=kiro. See docs/kiro-cli-setup.md."
             )
+        if self.is_nvidia and self.agent not in NVIDIA_SUPPORTED_AGENTS:
+            raise RunnerConfigError(
+                "provider=nvidia uses NVIDIA's OpenAI-compatible Chat Completions "
+                "API and supports only agent=pi, agent=omp, agent=strands, or "
+                "agent=strands-harness. Claude Code expects Anthropic Messages, "
+                "Codex expects Responses, and kiro manages its own provider."
+            )
         if not self.model:
             raise RunnerConfigError(
                 "model is required. Set it in the config file or pass --model "
@@ -700,14 +714,15 @@ class RunnerConfig(BaseModel):
                     "the config, pass --aws-region, or export AWS_REGION."
                 )
             return
-        if not self.endpoint:
+        endpoint = self.resolved_endpoint()
+        if not endpoint:
             raise RunnerConfigError(
-                "endpoint is required for provider=endpoint. Set it in the config "
-                "file or pass --endpoint (e.g. http://127.0.0.1:8000)."
+                f"endpoint is required for provider={self.provider}. Set it in "
+                "the config file or pass --endpoint."
             )
-        if not self.endpoint.startswith(("http://", "https://")):
+        if not endpoint.startswith(("http://", "https://")):
             raise RunnerConfigError(
-                f"endpoint '{self.endpoint}' must start with http:// or https://"
+                f"endpoint '{endpoint}' must start with http:// or https://"
             )
         # Resolve the key now so a missing environment variable fails at config
         # load, not hours into a batch when the first agent call is rejected.

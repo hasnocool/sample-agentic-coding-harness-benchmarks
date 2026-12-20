@@ -1,6 +1,6 @@
 ---
 name: benchmark
-description: "Run one end-to-end SWE benchmark of an LLM on real coding tasks with Claude Code, on any of the three hosting paths (Anthropic on Bedrock, open-weight on Bedrock via the LiteLLM proxy, or a self-hosted vLLM server). Drives the full flow: pre-flight and error checks, clearing stale artifact folders, running the benchmark harness over a dataset, and scoring the artifacts with the codex judge. Use when the user wants to benchmark a model, run the SWE harness end to end, score a model on mcp-gateway-registry (or any dataset), or compare models on coding tasks. Wraps benchmarks/scripts/run-e2e-benchmark.sh and tells the user how to watch each step."
+description: "Run one end-to-end SWE benchmark across four hosting routes: Anthropic on Bedrock, open-weight on Bedrock through LiteLLM, self-hosted vLLM, or NVIDIA hosted NIM API. Drives pre-flight checks, artifact cleanup, benchmark execution, and independent scoring. Use when the user wants to benchmark models or compare coding-agent results. Wraps benchmarks/scripts/run-e2e-benchmark.sh."
 license: Apache-2.0
 metadata:
   author: Amit Arora
@@ -9,7 +9,7 @@ metadata:
 
 # Benchmark Skill
 
-Use this skill to run **one complete SWE benchmark end to end** for a chosen model: bring up the backing service, pre-flight checks, the harness run over a dataset, and scoring with the judge. It is the interactive front end to [`benchmarks/scripts/run-e2e-benchmark.sh`](../../../benchmarks/scripts/run-e2e-benchmark.sh); it collects three inputs, surfaces the exact command to watch each long-running step, and fails loudly with an actionable message the moment anything is wrong. For the **vllm** path it also manages the server (starts it on the requested model, stopping any other model first) and the DuckDB metrics collector (starts it before the run, stops it and archives the snapshot after).
+Use this skill to run **one complete SWE benchmark end to end** for a chosen model: confirm the provider, run pre-flight checks, execute the harness over a dataset, and score with the judge. It is the interactive front end to [`benchmarks/scripts/run-e2e-benchmark.sh`](../../../benchmarks/scripts/run-e2e-benchmark.sh); it collects provider/model/dataset inputs, surfaces the exact command to watch each long-running step, and fails loudly with actionable errors. For **vllm** it manages the local server and DuckDB metrics collector. For **nvidia** it verifies the API key, exact model availability, and tool calling before launching tasks.
 
 All the real logic lives in the shell script and its Python helpers ([`preflight_check.py`](../../../benchmarks/scripts/preflight_check.py), [`run-swe-headless.py`](../../../benchmarks/scripts/run-swe-headless.py), [`codex_judge.py`](../../../benchmarks/scripts/codex_judge.py)). This skill orchestrates them and reports. The concepts and the per-path setup are documented in [`benchmarks/README.md`](../../../benchmarks/README.md) and [`benchmarks/docs/`](../../../benchmarks/docs/); the full manual run-book is [`benchmarks/docs/end-to-end-self-hosted-run.md`](../../../benchmarks/docs/end-to-end-self-hosted-run.md).
 
@@ -18,22 +18,23 @@ All the real logic lives in the shell script and its Python helpers ([`preflight
 Collect these three, in order. Do not guess -- ask if any is missing.
 
 1. **provider** -- one of:
-   - `bedrock` -- Anthropic models (Claude Opus/Sonnet/Haiku) directly on Amazon Bedrock; also OpenAI (GPT) models with `--agent codex`.
-   - `litellm` -- open-weight models on Amazon Bedrock through the LiteLLM mantle proxy (Kimi, Qwen, DeepSeek, Mistral, ...).
+   - `bedrock` -- Anthropic models directly on Amazon Bedrock; OpenAI GPT models use `--agent codex`.
+   - `litellm` -- open-weight models on Amazon Bedrock through the LiteLLM Mantle proxy.
    - `vllm` -- a model you self-host on a local vLLM server (`127.0.0.1:8000`).
-2. **model** -- the model id / served-model-name. Examples: `us.anthropic.claude-opus-4-8` (bedrock), `moonshotai.kimi-k2-thinking` (litellm), `qwen3-coder-30b` (vllm).
+   - `nvidia` -- NVIDIA hosted NIM API through OpenAI Chat Completions; no local server is needed.
+2. **model** -- the model id / served-model-name. Examples: `us.anthropic.claude-opus-4-8` (bedrock), `moonshotai.kimi-k2-thinking` (litellm), `qwen3-coder-30b` (vllm), `nvidia/nemotron-3.5-lightning-30b-a3b` (nvidia).
 3. **dataset** -- a dataset YAML under `benchmarks/dataset/`. Default to `dataset/mcp-gateway-registry.yaml`; suggest `dataset/hello-world.yaml` for a quick sanity check.
 
 Optional fourth input:
 
-4. **agent** -- which coding agent drives the task, passed as `--agent` to the orchestrator. Default `claude` (Claude Code). The task, artifacts and judge are identical for every agent; only the agent binary changes. Options: `claude`, `pi`, `omp` (oh-my-pi), `codex` (OpenAI Codex), `kiro` (kiro-cli). **`--agent pi` works only on the `vllm`/`litellm` paths** (it speaks the OpenAI-compatible endpoint); it has no native Amazon Bedrock mode, so it cannot run `--provider bedrock`. Only ask about this if the user brings it up -- otherwise default to `claude`.
+4. **agent** -- which coding agent drives the task, passed as `--agent` to the orchestrator. Default `claude`, except use `omp` by default for `provider=nvidia`. Options: `claude`, `pi`, `omp`, `codex`, `kiro`, `strands`, and `strands-harness`. NVIDIA uses OpenAI Chat Completions and supports only `pi`, `omp`, `strands`, or `strands-harness`; Claude Code requires Anthropic Messages and Codex requires Responses. pi/omp also support existing `vllm` and `litellm` routes.
 
    **`--agent codex` on the `vllm` path needs a Responses-safe tool parser.** codex 0.153.4 speaks only the Responses API (it removed the chat-completions wire), and seven of vLLM 0.29.0's tool parsers read the nested chat-completions tool shape and crash on the flat Responses shape: `minicpm5xml`, `dots`, `hy_v3`, `hy_v4`, `rust`, `step3`, `step3p5`. Against one of those, tool extraction aborts, the stream ends with no `response.completed`, and codex retries every request five times before failing the turn. `qwen3_coder` and `hermes` work -- verified with `qwen3.6-35b-fp8` at a 262,144-token window. Check the parser in the model guide before choosing this agent (issue #183).
 
 ## Workflow
 
 1. **Gather the three inputs** -- provider, model, dataset. Confirm them back to the user.
-2. **Bring up / confirm the backing service** for the chosen path. For **vllm**: check the HF token, then (re)start the vLLM server on the requested model -- stopping any other model first -- using the model guide's serve command at its largest context window; **check the served window against the 200K recommended floor** (>=200K proceed; somewhat below, e.g. 128K, warn and confirm; a tiny ~16K window is not benchmarkable and stops the run); then start the DuckDB collector. For litellm/bedrock: confirm the proxy/credentials.
+2. **Bring up / confirm the backing service** for the chosen path. For **vllm**: check the HF token, start the requested model, verify its served context window, then start the DuckDB collector. For **litellm/bedrock**: confirm the proxy or AWS credentials. For **nvidia**: export NVIDIA_API_KEY; no local inference server is started, and the orchestrator probes the exact model's function-calling support before launching tasks.
 3. **Dry-run the pre-flight** so the user sees what will happen before anything runs.
 4. **Run the orchestrator**, streaming its output, and tell the user what to tail.
 5. **Wrap up and report**: (vllm) stop the collector and archive its DuckDB snapshot tagged with model/scope/timestamp; run `summarize_run.py` to write `run-summary.json` (machine-readable, for charting) and `run-summary.md` into the run's `{model-slug}/{scope}/` folder; then report where the results landed.
@@ -139,6 +140,19 @@ Decide by how far below 200K it is:
 cd self-hosted/vllm/scripts && ./vllm-metrics.sh start && ./vllm-metrics.sh status
 ```
 
+### provider = nvidia -- verify the hosted model and tool-calling API
+
+No local GPU server or proxy is needed. Keep the NVIDIA API key in the environment; never put it in a config file or command-line argument:
+
+```bash
+export NVIDIA_API_KEY="nvapi-..."
+uv run python scripts/nvidia_api.py --model {model}
+```
+
+The probe makes a small, real Chat Completions request and requires a function call. It checks the exact model ID, not just a catalogue entry. The orchestrator repeats this probe immediately before a benchmark run.
+
+Use `agent=omp` by default, or choose `pi`, `strands`, or `strands-harness`. Do not use Claude Code or Codex on this route: the NVIDIA hosted API used here is Chat Completions, not Anthropic Messages or OpenAI Responses.
+
 ### provider = litellm -- the LiteLLM proxy must be up on `127.0.0.1:4000`
 
 ```bash
@@ -156,15 +170,9 @@ aws sts get-caller-identity
 
 ## Step 3 - Pre-flight (see what will happen first)
 
-**3a. Both coding-agent CLIs must be installed, and both are expected to be wired to Amazon Bedrock.** The harness runs `claude -p` to produce the artifacts (or `pi -p` / `omp -p` / `codex exec` / `kiro-cli chat` when that `--agent` is chosen -- then confirm that binary is on PATH instead of `claude`), and the judge runs `codex exec` to score them. Confirm both are on PATH:
+**3a. Confirm the selected generation agent and the independent judge.** The harness runs the selected generation agent (`claude`, `pi`, `omp`, `codex`, or `kiro-cli`); Strands agents run inside the benchmark Python environment and require `uv sync --group strands`. If Codex is missing, generation can still proceed with `--skip-judge`; scoring can happen later.
 
-```bash
-command -v claude && command -v codex || echo "MISSING a required CLI"
-```
-
-If `claude` is missing, stop -- the harness cannot run. If `codex` is missing, the run can still proceed with `--skip-judge` (score later once codex is installed). The orchestrator re-checks both and fails loudly.
-
-State this expectation to the user **loudly**, because the skill does not configure it: both CLIs must already be authenticated against **Amazon Bedrock** on this machine. The codex judge *always* calls Bedrock for its scoring model; on `--provider bedrock`, `claude` calls Bedrock too (on the litellm/vllm paths `claude` is pointed at the proxy/local server instead, but the judge still uses Bedrock). If either CLI is unconfigured or pointed elsewhere, the run or the scoring will fail.
+The Codex judge always calls Amazon Bedrock. Confirm its authentication unless using `--skip-judge`. For `provider=nvidia`, also confirm that `NVIDIA_API_KEY` is exported; the model/tool-call probe is repeated by the orchestrator before task execution.
 
 > Heads-up: this benchmark assumes `claude` and `codex` on this machine are already wired to Amazon Bedrock (credentials/region). The judge always calls Bedrock; on the bedrock path claude does too. I do not configure them -- if either is pointed elsewhere, the run or scoring will fail.
 
@@ -195,7 +203,7 @@ Run the end-to-end script from `benchmarks/`. It re-runs every pre-flight check 
 
 ```bash
 cd benchmarks
-./scripts/run-e2e-benchmark.sh --provider {provider} --model {model} --dataset {dataset} [--agent claude|pi|omp|codex|kiro|strands|strands-harness] [--yes] [--count N] [--skip-judge]
+./scripts/run-e2e-benchmark.sh --provider {provider} --model {model} --dataset {dataset} --agent {agent} [--context-window N] [--yes] [--count N] [--skip-judge]
 ```
 
 Tell the user, before it runs:
@@ -207,6 +215,7 @@ Tell the user, before it runs:
   cd self-hosted/vllm && uv run python -m clients.build_dashboard && echo "open benchmark-output/dashboard.html"
   ```
 - **litellm path** -- watch the proxy: `tail -f benchmarks/.litellm.log`
+- **nvidia path** -- no local service to tail; the authenticated probe and any hosted API errors appear in the orchestrator output.
 - The judge (`codex exec`) buffers output and prints only its final message per folder, so a few minutes each at high effort is normal; it is working, not hung.
 
 If the run is long, remind the user they can run only the harness now and score later with `--skip-judge`, then:
@@ -275,6 +284,6 @@ The `run-summary.json` carries the structured data (per-task scores/turns/cost, 
 ## Notes
 
 - **This skill manages the vLLM server and the DuckDB collector for the `vllm` path** (Step 2 brings the server up on the requested model, stopping any other model first; Step 5 stops the collector and archives its snapshot). It does **not** manage the LiteLLM proxy -- that is a long-lived service with its own script (`bedrock-mantle-proxy.sh`); the skill only checks it is up.
-- **provider = bedrock is Anthropic-only for `--agent claude`**; OpenAI (GPT) models work with `--agent codex` (which speaks Bedrock Runtime directly). For other non-Anthropic Bedrock models use `litellm`. The orchestrator rejects GPT models without `--agent codex` and warns on unrecognized ids.
+- **provider = nvidia** is limited to OpenAI Chat Completions agents: `pi`, `omp`, `strands`, and `strands-harness`. The config loader rejects unsupported protocol combinations before task execution.
 - **The model slug is not always the model id.** For a Bedrock inference profile the folder name drops the `us.anthropic.` prefix and any `[...]` suffix (e.g. `us.anthropic.claude-opus-4-8` -> `claude-opus-4-8`); a served name like `qwen3-coder-30b` is unchanged. The pre-flight helper and the orchestrator both compute this the same way the harness does.
 - Every script takes `--help`.

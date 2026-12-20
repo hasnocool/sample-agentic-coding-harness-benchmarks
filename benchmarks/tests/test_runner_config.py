@@ -411,5 +411,70 @@ class AutoCompactWindowTest(unittest.TestCase):
             load_runner_config(_write(text))
 
 
+
+
+_NVIDIA = """\
+provider: nvidia
+model: nvidia/nemotron-3.5-lightning-30b-a3b
+dataset: dataset/example.yaml
+"""
+
+
+class NVIDIAProviderTest(unittest.TestCase):
+    def test_nvidia_defaults_to_hosted_endpoint_and_flattens_artifact_slug(self) -> None:
+        from runner_config import DEFAULT_NVIDIA_ENDPOINT
+
+        with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "test-token"}, clear=True):
+            config = load_runner_config(_write(_NVIDIA), {"agent": "omp"})
+        self.assertTrue(config.is_nvidia)
+        self.assertEqual(config.resolved_endpoint(), DEFAULT_NVIDIA_ENDPOINT)
+        self.assertEqual(config.model, "nvidia/nemotron-3.5-lightning-30b-a3b")
+        self.assertEqual(config.model_slug, "nemotron-3.5-lightning-30b-a3b")
+
+    def test_nvidia_key_is_required_at_config_load(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RunnerConfigError, "NVIDIA_API_KEY"):
+                load_runner_config(_write(_NVIDIA), {"agent": "pi"})
+
+    def test_nvidia_custom_key_env_is_supported(self) -> None:
+        with mock.patch.dict(os.environ, {"CUSTOM_NVIDIA_TOKEN": "custom-token"}, clear=True):
+            config = load_runner_config(
+                _write(_NVIDIA), {"agent": "strands", "api_key_env": "CUSTOM_NVIDIA_TOKEN"}
+            )
+            self.assertEqual(config.resolved_api_key(), "custom-token")
+
+    def test_nvidia_endpoint_can_be_overridden(self) -> None:
+        with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "test-token"}, clear=True):
+            config = load_runner_config(
+                _write(_NVIDIA),
+                {"agent": "pi", "endpoint": "https://proxy.example.test"},
+            )
+        self.assertEqual(config.resolved_endpoint(), "https://proxy.example.test")
+
+    def test_nvidia_rejects_agents_using_other_wire_protocols(self) -> None:
+        for agent in ("claude", "codex"):
+            with self.subTest(agent=agent):
+                with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "test-token"}, clear=True):
+                    with self.assertRaisesRegex(RunnerConfigError, "only agent=pi"):
+                        load_runner_config(_write(_NVIDIA), {"agent": agent})
+        with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "test-token"}, clear=True):
+            with self.assertRaisesRegex(RunnerConfigError, "agent=kiro and provider=kiro"):
+                load_runner_config(_write(_NVIDIA), {"agent": "kiro"})
+
+    def test_nvidia_accepts_supported_agent_families(self) -> None:
+        for agent in ("pi", "omp", "strands", "strands-harness"):
+            with self.subTest(agent=agent):
+                with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "test-token"}, clear=True):
+                    config = load_runner_config(_write(_NVIDIA), {"agent": agent})
+                self.assertTrue(config.is_nvidia)
+
+
+class NVIDIAModelSlugTest(unittest.TestCase):
+    def test_nvidia_namespace_is_removed_from_artifact_folder_only(self) -> None:
+        model = "nvidia/nemotron-3.5-lightning-30b-a3b"
+        self.assertEqual(model_to_slug(model), "nemotron-3.5-lightning-30b-a3b")
+        self.assertEqual(model_to_wire_id(model), model)
+
+
 if __name__ == "__main__":
     unittest.main()

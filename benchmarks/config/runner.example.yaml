@@ -3,9 +3,9 @@
 # =============================================================================
 #
 # Supplies the run-time parameters for the headless harness
-# (scripts/run-swe-headless.py). The harness loads this file, then drives
-# `claude -p /swe ...` once per dataset task, capturing token/latency/turn
-# metrics from each run's JSON result.
+# (scripts/run-swe-headless.py). The harness loads this file and invokes the
+# selected coding-agent adapter once per dataset task, capturing token,
+# latency, and turn metrics from each structured run result.
 #
 # Every field below can be overridden on the command line; CLI flags always
 # win over the file. Copy this file, edit it for your endpoint, and pass it

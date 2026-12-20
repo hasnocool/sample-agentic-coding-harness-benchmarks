@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Load and validate the SWE benchmark runner configuration.
 
-The runner config is a small YAML file that supplies the run-time parameters
-for the headless harness: which endpoint and model to drive, which dataset to
-run, where to put outputs, and how to invoke `claude -p` (permission mode,
-allowed tools, turn cap). Every field can be overridden on the command line so
-a committed config stays the reusable default while one-off runs stay flexible.
+The runner config is a small YAML file that supplies run-time parameters for
+the headless harness: provider and endpoint, model, coding agent, dataset,
+output paths, and agent-specific controls. Every field can be overridden on
+the command line so a committed config stays reusable while one-off runs stay
+flexible.
 
 Run it from the ``benchmarks/`` directory with its own venv:
 

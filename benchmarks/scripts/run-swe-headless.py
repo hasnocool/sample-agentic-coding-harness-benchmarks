@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Run the SWE benchmark headless: drive `claude -p /swe2` over a dataset.
+"""Run the SWE benchmark headless through the configured coding agent.
 
-Given a dataset YAML and a runner config (endpoint, model, claude flags), this
-harness runs each task end to end:
+Given a dataset YAML and a runner config (provider, endpoint, model, and agent
+settings), this harness runs each task end to end:
 
   1. Clone the task's repo at its pinned ref into a temporary directory.
-  2. Invoke `claude -p "/swe2 repo: ... problem: ... model: ... answers: ..."`
-     non-interactively, letting the /swe2 skill produce the four design
-     artifacts (github-issue.md, lld.md, review.md, testing.md) AND implement
-     the change, capturing patch.diff + implementation.md.
-  3. Parse the run's JSON result for the six benchmark metrics (input/output/
-     cache tokens, latency, and the number of LLM turns the agent took) and
-     write them to metrics.json next to the artifacts.
+  2. Invoke the configured coding-agent adapter (Claude Code, pi, oh-my-pi,
+     Codex, Kiro, or Strands) to apply the selected SWE skill, produce its
+     design artifacts, implement the change, and capture patch.diff plus
+     implementation.md.
+  3. Parse the agent's structured result for input/output/cache tokens, latency,
+     and LLM turns, then write metrics.json next to the artifacts.
 
-Routing and claude flags come from the runner config; any field may be
-overridden on the command line (CLI wins).
+Provider and agent settings come from the runner config; any field may be
+overridden on the command line (CLI wins). NVIDIA hosted runs are preflighted
+for model access and function calling before task execution.
 
 Usage:
     uv run scripts/run-swe-headless.py --config config/runner.example.yaml
@@ -105,9 +105,9 @@ MIN_PLAUSIBLE_OUTPUT_TOKENS_PER_TURN = 20
 # very little), so the check is skipped.
 TOKEN_SANITY_MIN_TURNS = 5
 
-# The SWE skill file, shared by both agents. Claude Code auto-loads it from the
-# repo's .claude/skills tree via the matching slash command; pi is pointed at the
-# same file explicitly with `--skill` so both agents run the identical task. Which
+# The SWE skill file is shared by all coding-agent adapters. Claude Code
+# auto-loads it from .claude/skills; pi/omp and the Strands runners receive the
+# same file explicitly so every agent follows the identical task definition. Which
 # skill (swe2 multi-agent vs swe3 single-agent) is selected per run via config.
 _SKILLS_DIR = REPO_ROOT / ".claude" / "skills"
 
@@ -3113,9 +3113,9 @@ def _save_metrics(
     bounds (``run_started_at`` / ``run_ended_at``). For provider=endpoint, cache
     utilization measured out-of-band from vLLM's Prometheus /metrics is kept in
     its own ``vllm_prometheus`` block, so the two sources -- and their different
-    accuracy assumptions -- never mix. For provider=bedrock there is no vLLM
+    accuracy assumptions -- never mix. For provider=bedrock or nvidia there is no vLLM
     server, so that block is omitted entirely and the run is limited to what
-    claude -p itself reports.
+    the selected coding agent reports.
 
     Args:
         config: The runner config.

@@ -25,8 +25,9 @@ stdout carries only JSON lines, one object per line:
   (``action`` ``warn``) or ends the attempt (``action`` ``stop``).
 - ``{"type": "result", ...}`` once, at the end, with the final usage totals.
 
-Logs go to stderr. The API key for an OpenAI-compatible endpoint is read from
-the ``STRANDS_API_KEY`` environment variable, never from argv.
+Logs go to stderr. The API key for an OpenAI-compatible endpoint, including
+NVIDIA hosted NIM, is read from the ``STRANDS_API_KEY`` environment variable,
+never from argv.
 
 Example:
     uv run --group strands python scripts/strands_agent_runner.py \\

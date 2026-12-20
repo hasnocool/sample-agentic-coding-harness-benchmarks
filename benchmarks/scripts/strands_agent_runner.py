@@ -25,8 +25,9 @@ stdout carries only JSON lines, one object per line:
   (``action`` ``warn``) or ends the attempt (``action`` ``stop``).
 - ``{"type": "result", ...}`` once, at the end, with the final usage totals.
 
-Logs go to stderr. The API key for an OpenAI-compatible endpoint is read from
-the ``STRANDS_API_KEY`` environment variable, never from argv.
+Logs go to stderr. The API key for an OpenAI-compatible endpoint, including
+NVIDIA hosted NIM, is read from the ``STRANDS_API_KEY`` environment variable,
+never from argv.
 
 Example:
     uv run --group strands python scripts/strands_agent_runner.py \\
@@ -54,6 +55,7 @@ logger = logging.getLogger(__name__)
 
 PROVIDER_BEDROCK = "bedrock"
 PROVIDER_ENDPOINT = "endpoint"
+PROVIDER_NVIDIA = "nvidia"
 API_KEY_ENV = "STRANDS_API_KEY"
 DEFAULT_API_KEY = "local"
 DEFAULT_MAX_TOKENS = 16000
@@ -550,8 +552,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--provider",
         required=True,
-        choices=[PROVIDER_BEDROCK, PROVIDER_ENDPOINT],
-        help="Where model requests go.",
+        choices=[PROVIDER_BEDROCK, PROVIDER_ENDPOINT, PROVIDER_NVIDIA],
+        help="Where model requests go (NVIDIA uses NVIDIA hosted Chat Completions).",
     )
     parser.add_argument("--model", required=True, help="Model id or served name.")
     parser.add_argument(
@@ -562,7 +564,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--endpoint",
         default=None,
-        help="OpenAI-compatible base URL without /v1 (provider=endpoint).",
+        help="OpenAI-compatible base URL without /v1 (provider=endpoint or nvidia).",
     )
     parser.add_argument(
         "--skill-dir",
@@ -598,8 +600,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.provider == PROVIDER_BEDROCK and not args.aws_region:
         parser.error("provider=bedrock needs --aws-region or AWS_REGION.")
-    if args.provider == PROVIDER_ENDPOINT and not args.endpoint:
-        parser.error("provider=endpoint needs --endpoint.")
+    if args.provider in {PROVIDER_ENDPOINT, PROVIDER_NVIDIA} and not args.endpoint:
+        parser.error(f"provider={args.provider} needs --endpoint.")
     if not (args.skill_dir / "SKILL.md").is_file():
         parser.error(f"no SKILL.md in --skill-dir {args.skill_dir}.")
     return args

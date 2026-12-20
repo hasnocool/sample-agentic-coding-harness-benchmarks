@@ -3,18 +3,20 @@ set -euo pipefail
 
 # ---------------------------------------------------------------------------
 # run-e2e-benchmark.sh -- one end-to-end SWE benchmark run, from pre-flight
-# checks through scoring, for a model on any of the three hosting paths.
+# checks through scoring, for a model on any of the four hosting paths.
 #
 # Three inputs (flags or positional):
-#   --provider   bedrock | litellm | vllm
+#   --provider   bedrock | litellm | vllm | nvidia
 #                  bedrock  = Anthropic models on Bedrock (provider=bedrock);
 #                             also OpenAI (GPT) models with --agent codex
 #                  litellm  = open-weight models on Bedrock via the LiteLLM
 #                             mantle proxy (provider=endpoint at the proxy)
 #                  vllm     = self-hosted model on a local vLLM server
 #                             (provider=endpoint at :8000)
+#                  nvidia   = NVIDIA hosted NIM API (provider=nvidia), using
+#                             NVIDIA_API_KEY and OpenAI Chat Completions
 #   --model      the model id / served-model-name (e.g. qwen3.6-35b,
-#                us.anthropic.claude-opus-4-8, moonshotai.kimi-k2-thinking)
+#                us.anthropic.claude-opus-4-8, nvidia/nemotron-3.5-lightning-30b-a3b)
 #   --dataset    dataset YAML, relative to benchmarks/ (e.g.
 #                dataset/mcp-gateway-registry.yaml)
 #
@@ -27,8 +29,8 @@ set -euo pipefail
 # At every step it prints the exact command to watch progress (tail / status).
 #
 # This script does NOT start vLLM or the LiteLLM proxy for you -- those are
-# separate long-lived services with their own lifecycle scripts. It checks they
-# are up and tells you how to start them if not. See:
+# separate long-lived services with their own lifecycle scripts. NVIDIA is a
+# hosted API path and is checked with an authenticated tool-call probe. See:
 #   benchmarks/docs/end-to-end-self-hosted-run.md   (the full run-book)
 #   benchmarks/docs/path-*.md                        (per-path setup)
 #
@@ -41,12 +43,13 @@ set -euo pipefail
 #
 # Optional flags:
 #   --agent NAME           coding agent that runs the task: claude (Claude Code,
-#                          default), pi, omp (oh-my-pi), codex (OpenAI Codex),
+#                          default except provider=nvidia defaults to omp), pi,
+#                          omp (oh-my-pi), codex (OpenAI Codex),
 #                          strands (Strands Agents SDK), strands-harness (the
-#                          Strands create_harness agent) or kiro. Same task
-#                          either way. claude, pi, omp, codex and strands
-#                          support every --provider: an OpenAI-compatible
-#                          endpoint (vllm/litellm) or native Amazon Bedrock.
+#                          Strands create_harness agent) or kiro. NVIDIA uses
+#                          OpenAI Chat Completions and supports pi, omp, and the
+#                          Strands agents only. Other routes keep their existing
+#                          provider/agent compatibility rules.
 #                          codex speaks only the Responses API, so a vllm run
 #                          needs a tool-call parser that accepts
 #                          Responses-shaped tools (qwen3_coder, hermes -- NOT
@@ -67,6 +70,7 @@ set -euo pipefail
 #   --max-output-tokens N  override the per-response output cap for this run
 #                          (e.g. 4096 on a small-window model so the prompt has
 #                          usable input room; usable input ~= window - this)
+#   --context-window N     set the model context window for auto-compaction
 #   --max-retries N        override retries for a TRANSIENT task failure (a task
 #                          that ran out of turns is never retried); 0 = none
 #   --timeout-seconds N    override the per-task wall-clock timeout (raise it for
@@ -86,7 +90,8 @@ REPO_ROOT="$(dirname "$BENCHMARKS_DIR")"
 VLLM_DIR="$REPO_ROOT/self-hosted/vllm"
 
 # Defaults
-AGENT="claude"            # coding agent: claude, pi, omp, kiro, codex, strands, or strands-harness
+AGENT="claude"            # default; provider=nvidia selects omp unless --agent is set
+AGENT_EXPLICIT=0
 SKILL="swe3"              # SWE skill: swe3 (single-agent, default) or swe2 (multi-agent)
 PROVIDER=""
 MODEL=""
@@ -99,6 +104,7 @@ MAX_RETRIES=""            # empty = use the config value
 TENSOR_PARALLEL_SIZE=""   # empty = use the config value
 PRECISION=""              # empty = use the config value
 ENDPOINT=""               # derived from provider unless overridden
+CONTEXT_WINDOW=""          # optional model context-window override
 AWS_REGION_ARG="${AWS_REGION:-us-east-1}"
 ASSUME_YES=0
 SKIP_JUDGE=0
@@ -107,6 +113,7 @@ CONFIG="$BENCHMARKS_DIR/config/runner.yaml"
 # Endpoints per path
 VLLM_ENDPOINT="http://127.0.0.1:8000"
 LITELLM_ENDPOINT="http://127.0.0.1:4000"
+NVIDIA_ENDPOINT="https://integrate.api.nvidia.com"
 
 # --- pretty output -----------------------------------------------------------
 info()  { printf '\033[0;36m[info]\033[0m  %s\n' "$1"; }
@@ -124,7 +131,7 @@ usage() {
 POSITIONAL=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --agent)    AGENT="${2:?--agent needs a value}"; shift 2 ;;
+        --agent)    AGENT="${2:?--agent needs a value}"; AGENT_EXPLICIT=1; shift 2 ;;
         --skill)    SKILL="${2:?--skill needs a value}"; shift 2 ;;
         --provider) PROVIDER="${2:?--provider needs a value}"; shift 2 ;;
         --model)    MODEL="${2:?--model needs a value}"; shift 2 ;;
@@ -137,6 +144,7 @@ while [[ $# -gt 0 ]]; do
         --tensor-parallel-size) TENSOR_PARALLEL_SIZE="${2:?--tensor-parallel-size needs a value}"; shift 2 ;;
         --precision) PRECISION="${2:?--precision needs a value}"; shift 2 ;;
         --endpoint) ENDPOINT="${2:?--endpoint needs a value}"; shift 2 ;;
+        --context-window) CONTEXT_WINDOW="${2:?--context-window needs a value}"; shift 2 ;;
         --aws-region) AWS_REGION_ARG="${2:?--aws-region needs a value}"; shift 2 ;;
         --config)   CONFIG="${2:?--config needs a value}"; shift 2 ;;
         --yes|-y)   ASSUME_YES=1; shift ;;
@@ -152,20 +160,31 @@ done
 [[ -z "$MODEL"    && ${#POSITIONAL[@]} -ge 2 ]] && MODEL="${POSITIONAL[1]}"
 [[ -z "$DATASET"  && ${#POSITIONAL[@]} -ge 3 ]] && DATASET="${POSITIONAL[2]}"
 
-# kiro-cli only drives Kiro's own managed models (no vllm/litellm/bedrock
-# routing), so agent=kiro forces provider=kiro -- the sole valid pairing. Do this
-# BEFORE the provider checks so `--agent kiro` works with or without --provider.
-[[ "$AGENT" == "kiro" ]] && PROVIDER="kiro"
+# kiro-cli only drives Kiro's own managed models. Preserve the convenience
+# default when no provider was supplied, but reject explicit incompatible routes
+# instead of silently changing the user's requested provider.
+if [[ "$AGENT" == "kiro" ]]; then
+    if [[ -n "$PROVIDER" && "$PROVIDER" != "kiro" ]]; then
+        die "agent=kiro cannot use provider=$PROVIDER; Kiro manages its own provider. Omit --provider or use --provider kiro."
+    fi
+    PROVIDER="kiro"
+fi
 
 # --- validate the three inputs ----------------------------------------------
-[[ -n "$PROVIDER" ]] || die "provider is required (bedrock | litellm | vllm | kiro). See --help."
+[[ -n "$PROVIDER" ]] || die "provider is required (bedrock | litellm | vllm | nvidia | kiro). See --help."
 [[ -n "$MODEL"    ]] || die "model is required. See --help."
 [[ -n "$DATASET"  ]] || die "dataset is required (e.g. dataset/mcp-gateway-registry.yaml). See --help."
 
 case "$PROVIDER" in
-    bedrock|litellm|vllm|kiro) ;;
-    *) die "invalid provider '$PROVIDER'. Must be one of: bedrock, litellm, vllm, kiro." ;;
+    bedrock|litellm|vllm|nvidia|kiro) ;;
+    *) die "invalid provider '$PROVIDER'. Must be one of: bedrock, litellm, vllm, nvidia, kiro." ;;
 esac
+
+# NVIDIA's OpenAI-compatible route works out of the box with oh-my-pi; select it
+# when the caller did not explicitly request another agent.
+if [[ "$PROVIDER" == "nvidia" && "$AGENT_EXPLICIT" -eq 0 ]]; then
+    AGENT="omp"
+fi
 
 case "$AGENT" in
     claude|pi|omp|kiro|codex|strands|strands-harness) ;;
@@ -175,9 +194,15 @@ case "$SKILL" in
     swe2|swe3) ;;
     *) die "invalid skill '$SKILL'. Must be one of: swe2, swe3." ;;
 esac
-# pi supports both an OpenAI-compatible endpoint (vllm/litellm) and native Amazon
-# Bedrock (it bundles the AWS SDK bedrock-runtime client), so no agent/provider
-# combination is rejected here.
+# NVIDIA's hosted API exposes OpenAI Chat Completions. The agents that target
+# Anthropic Messages (Claude Code) or OpenAI Responses (Codex) cannot be used.
+# The config loader enforces the same protocol boundary for direct invocations.
+if [[ "$PROVIDER" == "nvidia" ]]; then
+    case "$AGENT" in
+        pi|omp|strands|strands-harness) ;;
+        *) die "provider=nvidia requires --agent pi, omp, strands, or strands-harness. Claude Code expects Anthropic Messages; Codex expects Responses." ;;
+    esac
+fi
 
 # Resolve the dataset path relative to benchmarks/ and confirm it exists.
 DATASET_PATH="$DATASET"
@@ -189,8 +214,9 @@ case "$PROVIDER" in
     bedrock)  HARNESS_PROVIDER="bedrock";  DEFAULT_ENDPOINT="" ;;
     litellm)  HARNESS_PROVIDER="endpoint"; DEFAULT_ENDPOINT="$LITELLM_ENDPOINT" ;;
     vllm)     HARNESS_PROVIDER="endpoint"; DEFAULT_ENDPOINT="$VLLM_ENDPOINT" ;;
+    nvidia)   HARNESS_PROVIDER="nvidia";   DEFAULT_ENDPOINT="$NVIDIA_ENDPOINT" ;;
     kiro)     HARNESS_PROVIDER="kiro";     DEFAULT_ENDPOINT="" ;;
-    *) die "invalid provider '$PROVIDER'. Must be one of: bedrock, litellm, vllm, kiro." ;;
+    *) die "invalid provider '$PROVIDER'. Must be one of: bedrock, litellm, vllm, nvidia, kiro." ;;
 esac
 [[ -n "$ENDPOINT" ]] || ENDPOINT="$DEFAULT_ENDPOINT"
 
@@ -254,14 +280,12 @@ else
     ok "codex CLI found: $(command -v codex)"
 fi
 
-# LOUD EXPECTATION: both CLIs must be wired to Amazon Bedrock. The harness points
-# claude at the model under test (Bedrock, the LiteLLM proxy, or local vLLM), but
-# the codex JUDGE always calls Amazon Bedrock for its scoring model, and on the
-# bedrock path claude does too. This benchmark assumes both 'claude' and 'codex'
-# are already configured to reach Amazon Bedrock (credentials/region/base URL) on
-# THIS machine. It does not configure them for you -- if either is pointed
-# elsewhere or unauthenticated, the run or the scoring will fail.
-warn "EXPECTATION: 'claude' and 'codex' on this machine are assumed to be wired to Amazon Bedrock (the judge always calls Bedrock; on --provider bedrock, claude does too). This script does not configure them."
+# The Codex judge calls Amazon Bedrock unless --skip-judge is set. The selected
+# generation agent must also be authenticated for its chosen provider. NVIDIA
+# generation uses NVIDIA_API_KEY and is verified by the tool-call probe below.
+if [[ "$SKIP_JUDGE" -eq 0 ]]; then
+    warn "EXPECTATION: the Codex CLI used for scoring must be configured for Amazon Bedrock. The selected generation agent must be authenticated for its provider; NVIDIA runs use NVIDIA_API_KEY. This script does not configure either account."
+fi
 
 # Per-path readiness.
 case "$PROVIDER" in
@@ -279,6 +303,14 @@ case "$PROVIDER" in
                 fi ;;
             *) warn "provider=bedrock is Anthropic-only for --agent claude; '$MODEL' does not look like an Anthropic id. Non-Anthropic Bedrock models need --provider litellm (or --agent codex for GPT models)." ;;
         esac
+        ;;
+    nvidia)
+        info "Path: NVIDIA hosted NIM API (provider=nvidia at $ENDPOINT)."
+        [[ -n "${NVIDIA_API_KEY:-}" ]] || die "NVIDIA_API_KEY is not set. Export the API key from your NVIDIA Developer account."
+        uv run python scripts/nvidia_api.py --endpoint "$ENDPOINT" --model "$MODEL" \
+            || die "NVIDIA API preflight failed. Verify the API key, model ID, account access, and endpoint availability."
+        ok "NVIDIA model '$MODEL' authenticated and passed the tool-calling probe."
+        export NVIDIA_API_PREFLIGHT_VERIFIED_FOR="$MODEL|$ENDPOINT"
         ;;
     litellm)
         info "Path: open-weight models on Amazon Bedrock via the LiteLLM proxy (provider=endpoint at $ENDPOINT)."
@@ -411,10 +443,11 @@ BENCH_ARGS=(--config "$CONFIG" --agent "$AGENT" --skill "$SKILL" --provider "$HA
 [[ "$AGENT" == "claude" ]] && BENCH_ARGS+=(--stream --verbose)
 [[ "$COUNT" != "0" ]] && BENCH_ARGS+=(--count "$COUNT")
 [[ -n "$TASKS" ]] && BENCH_ARGS+=(--tasks "$TASKS")
-[[ "$HARNESS_PROVIDER" == "endpoint" ]] && BENCH_ARGS+=(--endpoint "$ENDPOINT")
+[[ "$HARNESS_PROVIDER" == "endpoint" || "$HARNESS_PROVIDER" == "nvidia" ]] && BENCH_ARGS+=(--endpoint "$ENDPOINT")
 [[ "$PROVIDER" == "bedrock" ]] && BENCH_ARGS+=(--aws-region "$AWS_REGION_ARG")
+[[ -n "$CONTEXT_WINDOW" ]] && BENCH_ARGS+=(--context-window "$CONTEXT_WINDOW")
 # On the vllm path, calibrate auto-compaction to the live server's window.
-[[ -n "${VLLM_CONTEXT_WINDOW:-}" ]] && BENCH_ARGS+=(--context-window "$VLLM_CONTEXT_WINDOW")
+[[ -z "$CONTEXT_WINDOW" && -n "${VLLM_CONTEXT_WINDOW:-}" ]] && BENCH_ARGS+=(--context-window "$VLLM_CONTEXT_WINDOW")
 [[ -n "$MAX_OUTPUT_TOKENS" ]] && BENCH_ARGS+=(--max-output-tokens "$MAX_OUTPUT_TOKENS")
 [[ -n "$MAX_RETRIES" ]] && BENCH_ARGS+=(--max-retries "$MAX_RETRIES")
 [[ -n "$TIMEOUT_SECONDS" ]] && BENCH_ARGS+=(--timeout-seconds "$TIMEOUT_SECONDS")

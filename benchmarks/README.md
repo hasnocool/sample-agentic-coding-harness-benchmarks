@@ -1,6 +1,6 @@
 # Benchmark harness
 
-This directory holds the benchmark harness that drives [Claude Code](https://docs.claude.com/en/docs/claude-code) through real-world software-engineering tasks non-interactively, records what each run cost (tokens, latency, turns), and scores the artifacts it produces for quality.
+This directory holds the benchmark harness for running multiple coding agents against real-world software-engineering tasks non-interactively, recording token/latency/turn metrics, and independently scoring the artifacts they produce.
 
 For the concepts -- what the benchmark measures, the three model-hosting paths, the run flow, and the worked-example results -- start at the [top-level README](../README.md).
 

@@ -2312,3 +2312,110 @@ class DisjointAgentVllmCacheTest(unittest.TestCase):
         metrics = {"input_tokens": 0, "output_tokens": 0}
         s = harness._summary_metrics(metrics, self._vllm(1000, 800), 0.0, agent="codex")
         self.assertEqual(s["input_tokens"], 0)
+
+
+
+class NVIDIAEndpointAgentConfigTest(unittest.TestCase):
+    """NVIDIA routes should be named explicitly in pi/omp ephemeral configs."""
+
+    def _nvidia_config(self, agent: str) -> RunnerConfig:
+        return _config(
+            provider="nvidia",
+            agent=agent,
+            endpoint=None,
+            model="nvidia/nemotron-3.5-lightning-30b-a3b",
+        )
+
+    def test_pi_models_json_uses_nvidia_provider_and_hosted_endpoint(self) -> None:
+        config = self._nvidia_config("pi")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "test-token"}, clear=True):
+                harness._write_pi_models_json(config, Path(temp_dir))
+            models = json.loads((Path(temp_dir) / "models.json").read_text(encoding="utf-8"))
+            config_mode = (Path(temp_dir) / "models.json").stat().st_mode & 0o777
+
+        provider = models["providers"]["nvidia"]
+        self.assertEqual(provider["baseUrl"], "https://integrate.api.nvidia.com/v1")
+        self.assertEqual(provider["apiKey"], "test-token")
+        self.assertTrue(provider["models"][0]["reasoning"])
+        self.assertEqual(provider["models"][0]["id"], config.model)
+        self.assertNotIn("cost", provider["models"][0])
+        self.assertEqual(config_mode, 0o600)
+
+    def test_omp_models_yaml_uses_nvidia_provider_and_full_model_id(self) -> None:
+        config = self._nvidia_config("omp")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "test-token"}, clear=True):
+                harness._write_omp_config(config, Path(temp_dir))
+            models = yaml.safe_load((Path(temp_dir) / "models.yml").read_text(encoding="utf-8"))
+            config_mode = (Path(temp_dir) / "models.yml").stat().st_mode & 0o777
+
+        provider = models["providers"]["nvidia"]
+        self.assertEqual(provider["baseUrl"], "https://integrate.api.nvidia.com/v1")
+        self.assertEqual(provider["apiKey"], "test-token")
+        self.assertEqual(provider["models"][0]["id"], config.model)
+        self.assertTrue(provider["models"][0]["reasoning"])
+        self.assertNotIn("cost", provider["models"][0])
+        self.assertEqual(config_mode, 0o600)
+
+    def test_pi_and_omp_commands_select_nvidia_provider(self) -> None:
+        config_pi = self._nvidia_config("pi")
+        config_omp = self._nvidia_config("omp")
+        pi_cmd = harness._build_pi_cmd(config_pi, "run the task")
+        omp_cmd = harness._build_omp_cmd(config_omp, "run the task")
+
+        self.assertEqual(pi_cmd[pi_cmd.index("--provider") + 1], "nvidia")
+        self.assertIn("nvidia/nemotron-3.5-lightning-30b-a3b", omp_cmd[omp_cmd.index("--model") + 1])
+
+
+
+
+
+class NVIDIAMetricsIsolationTest(unittest.TestCase):
+    def test_hosted_nvidia_run_does_not_emit_vllm_server_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = _config(
+                provider="nvidia",
+                agent="pi",
+                endpoint=None,
+                model="nvidia/nemotron-3.5-lightning-30b-a3b",
+                output_dir=temp_dir,
+            )
+            metrics = {
+                "input_tokens": 2000,
+                "output_tokens": 1000,
+                "num_turns": 10,
+                "latency_seconds": 10.0,
+                "total_cost_usd": 0.0,
+            }
+            metrics_path = harness._save_metrics(
+                config, _ds(), _task(), "main", metrics, {}
+            )
+            record = json.loads(metrics_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            record["endpoint"], "https://integrate.api.nvidia.com"
+        )
+        self.assertNotIn("vllm_prometheus", record)
+        self.assertIsNone(record["prompt_token_reconciliation"])
+        self.assertNotIn("prefix_cache_hit_rate", record["metrics"])
+        self.assertIsNone(record["serving"]["instance_type"])
+        self.assertIsNone(record["serving"]["tensor_parallel_size"])
+        self.assertIsNone(record["serving"]["precision"])
+
+
+
+class NVIDIAReasoningCapabilityTest(unittest.TestCase):
+    def test_unknown_nvidia_model_is_not_assumed_to_support_reasoning(self) -> None:
+        config = _config(
+            provider="nvidia",
+            agent="pi",
+            endpoint=None,
+            model="nvidia/example-chat-model",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "test-token"}, clear=True):
+                harness._write_pi_models_json(config, Path(temp_dir))
+            models = json.loads((Path(temp_dir) / "models.json").read_text(encoding="utf-8"))
+
+        self.assertNotIn("reasoning", models["providers"]["nvidia"]["models"][0])

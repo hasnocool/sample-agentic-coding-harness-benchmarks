@@ -42,7 +42,7 @@ One command per model. The `/benchmark` skill runs the pre-flight checks, the ha
 /benchmark provider=bedrock model=<your-model-id> dataset=dataset/mcp-gateway-registry-v2.yaml agent=omp
 ```
 
-`agent` names the coding agent that drives the task and defaults to `claude`. The same flow runs headless from [`run-e2e-benchmark.sh`](benchmarks/scripts/run-e2e-benchmark.sh) (`--provider bedrock|litellm|vllm --model ... --dataset ... --agent claude|pi|omp|kiro|codex|strands|strands-harness --skill swe2|swe3`). Repeat across your model list, then the generators plot the cost/quality frontier for your repo and model set.
+`agent` names the coding agent that drives the task and defaults to `claude`. The same flow runs headless from [`run-e2e-benchmark.sh`](benchmarks/scripts/run-e2e-benchmark.sh) (`--provider bedrock|litellm|vllm|nvidia --model ... --dataset ... --agent claude|pi|omp|kiro|codex|strands|strands-harness --skill swe2|swe3`). NVIDIA's hosted API uses OpenAI Chat Completions; select `agent=omp`, `agent=pi`, or a Strands agent. Repeat across your model list, then the generators plot the cost/quality frontier for your repo and model set.
 
 ![Cost versus quality for twelve model classes on one repository: the six on the cost/quality frontier plus six that mark out the spread. Model names are abstracted — closed-source models by tier and generation, open-weight models by parameter count and dense or MoE architecture. A dashed frontier connects the models that nothing else beats on both score and cost.](docs/images/cost-quality-abstracted.png)
 
@@ -80,9 +80,9 @@ A vendor's benchmark reports how their model does on their tasks. A public leade
 
 ### The three hosting paths
 
-Anthropic models direct on Bedrock, open-weight models on Bedrock through a LiteLLM proxy, or a model you self-host on an EC2 GPU node with vLLM. All three run the same agent, tasks, skill and scoring. Only the place the model runs changes.
+Anthropic models direct on Bedrock, open-weight models on Bedrock through a LiteLLM proxy, models hosted by NVIDIA's NIM API, or a model you self-host on an EC2 GPU node with vLLM. All four paths run the same benchmark tasks and scoring; NVIDIA's hosted API is distinct from self-hosted NVIDIA GPU inference.
 
-**[The three hosting paths](docs/hosting-paths.md)**
+**[Hosting paths](docs/hosting-paths.md)** · [NVIDIA hosted API setup](benchmarks/docs/path-nvidia-api.md)
 
 ### What a single benchmark run does
 

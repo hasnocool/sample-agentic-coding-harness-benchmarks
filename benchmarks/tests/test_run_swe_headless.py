@@ -2339,6 +2339,7 @@ class NVIDIAEndpointAgentConfigTest(unittest.TestCase):
         self.assertEqual(provider["apiKey"], "test-token")
         self.assertTrue(provider["models"][0]["reasoning"])
         self.assertEqual(provider["models"][0]["id"], config.model)
+        self.assertNotIn("cost", provider["models"][0])
         self.assertEqual(config_mode, 0o600)
 
     def test_omp_models_yaml_uses_nvidia_provider_and_full_model_id(self) -> None:
@@ -2353,6 +2354,7 @@ class NVIDIAEndpointAgentConfigTest(unittest.TestCase):
         self.assertEqual(provider["baseUrl"], "https://integrate.api.nvidia.com/v1")
         self.assertEqual(provider["apiKey"], "test-token")
         self.assertEqual(provider["models"][0]["id"], config.model)
+        self.assertNotIn("cost", provider["models"][0])
         self.assertEqual(config_mode, 0o600)
 
     def test_pi_and_omp_commands_select_nvidia_provider(self) -> None:
@@ -2396,3 +2398,23 @@ class NVIDIAMetricsIsolationTest(unittest.TestCase):
         self.assertNotIn("vllm_prometheus", record)
         self.assertIsNone(record["prompt_token_reconciliation"])
         self.assertNotIn("prefix_cache_hit_rate", record["metrics"])
+        self.assertIsNone(record["serving"]["instance_type"])
+        self.assertIsNone(record["serving"]["tensor_parallel_size"])
+        self.assertIsNone(record["serving"]["precision"])
+
+
+
+class NVIDIAReasoningCapabilityTest(unittest.TestCase):
+    def test_unknown_nvidia_model_is_not_assumed_to_support_reasoning(self) -> None:
+        config = _config(
+            provider="nvidia",
+            agent="pi",
+            endpoint=None,
+            model="nvidia/example-chat-model",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "test-token"}, clear=True):
+                harness._write_pi_models_json(config, Path(temp_dir))
+            models = json.loads((Path(temp_dir) / "models.json").read_text(encoding="utf-8"))
+
+        self.assertNotIn("reasoning", models["providers"]["nvidia"]["models"][0])

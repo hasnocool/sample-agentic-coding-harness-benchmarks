@@ -65,7 +65,7 @@ The config loader enforces this protocol boundary, including for direct calls to
 
 ## 5. Cost and benchmark interpretation
 
-NVIDIA currently marks the Nemotron 3.5 Lightning hosted endpoint as free to try. The benchmark still records input/output tokens, latency, turns, failures, and independently judged task quality. Free-endpoint availability, quotas, and terms can change; check NVIDIA's current model page and account usage before large batches.
+NVIDIA currently marks the Nemotron 3.5 Lightning hosted endpoint as free to try. The benchmark records input/output tokens, latency, turns, failures, and independently judged task quality. It does not invent a per-token price for NVIDIA models: cost remains unknown unless the selected agent/API reports it. Free-endpoint availability, quotas, and terms can change; check NVIDIA's current model page and account usage before large batches.
 
 The benchmark judge is a separate Codex-on-Bedrock call. A successful NVIDIA generation run does not remove the judge's AWS/Codex prerequisites. Use `--skip-judge` to collect generation artifacts only, then score them in an environment where the judge is configured.
 

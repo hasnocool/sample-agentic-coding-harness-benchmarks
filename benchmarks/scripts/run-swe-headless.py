@@ -545,6 +545,27 @@ def _write_pi_models_json(config: RunnerConfig, agent_dir: Path) -> None:
     provider = PI_PROVIDER_NVIDIA if config.is_nvidia else PI_PROVIDER_VLLM
     provider_label = "NVIDIA" if config.is_nvidia else "vLLM"
     window = config.context_window or 200000
+    model_entry: dict[str, Any] = {
+        "id": config.model,
+        "name": f"{provider_label}: {config.model}",
+        "input": ["text"],
+        "contextWindow": window,
+        "maxTokens": config.max_output_tokens,
+    }
+    # A local vLLM server has no per-token API charge. Do not carry that zero
+    # price over to NVIDIA-hosted models, whose trial/quota/pricing terms are
+    # specific to the selected hosted model and account.
+    if config.is_nvidia and "nemotron" in (config.model or "").lower():
+        model_entry["reasoning"] = True
+    elif not config.is_nvidia:
+        model_entry["reasoning"] = False
+    if not config.is_nvidia:
+        model_entry["cost"] = {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+        }
     models_json = {
         "providers": {
             provider: {
@@ -555,22 +576,7 @@ def _write_pi_models_json(config: RunnerConfig, agent_dir: Path) -> None:
                     "supportsDeveloperRole": False,
                     "supportsReasoningEffort": False,
                 },
-                "models": [
-                    {
-                        "id": config.model,
-                        "name": f"{provider_label}: {config.model}",
-                        "reasoning": config.is_nvidia,
-                        "input": ["text"],
-                        "contextWindow": window,
-                        "maxTokens": config.max_output_tokens,
-                        "cost": {
-                            "input": 0,
-                            "output": 0,
-                            "cacheRead": 0,
-                            "cacheWrite": 0,
-                        },
-                    }
-                ],
+                "models": [model_entry],
             }
         }
     }
@@ -645,26 +651,26 @@ def _write_omp_config(config: RunnerConfig, agent_dir: Path) -> None:
     provider = OMP_PROVIDER_NVIDIA if config.is_nvidia else OMP_PROVIDER_VLLM
     provider_label = "NVIDIA" if config.is_nvidia else "vLLM"
     window = config.context_window or 200000
+    model_entry: dict[str, Any] = {
+        "id": config.model,
+        "name": f"{provider_label}: {config.model}",
+        "contextWindow": window,
+        "maxTokens": config.max_output_tokens,
+    }
+    if not config.is_nvidia:
+        model_entry["cost"] = {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+        }
     models_yml = {
         "providers": {
             provider: {
                 "baseUrl": base_url,
                 "api": "openai-completions",
                 "apiKey": config.resolved_api_key(),
-                "models": [
-                    {
-                        "id": config.model,
-                        "name": f"{provider_label}: {config.model}",
-                        "contextWindow": window,
-                        "maxTokens": config.max_output_tokens,
-                        "cost": {
-                            "input": 0,
-                            "output": 0,
-                            "cacheRead": 0,
-                            "cacheWrite": 0,
-                        },
-                    }
-                ],
+                "models": [model_entry],
             }
         }
     }
@@ -3020,8 +3026,8 @@ def _summary_metrics(
         "server-wide caveat."
         if include_vllm
         else (
-            "Headline metrics as reported by the model API (claude -p); there is "
-            "no vLLM server for this provider, so no server-side cache telemetry."
+            "Headline metrics as reported by the selected coding agent/model API; "
+            "there is no vLLM server for this provider, so no server-side cache telemetry."
         )
     )
     # total_tokens is the total tokens processed once each, from
@@ -3166,9 +3172,12 @@ def _save_metrics(
         # the served window (0 in config means "unset"); null values mean unknown
         # (e.g. tensor_parallel_size / precision on the Bedrock path).
         "serving": {
-            "instance_type": config.resolved_instance_type(),
-            "tensor_parallel_size": config.tensor_parallel_size,
-            "precision": config.precision,
+            # NVIDIA hosts the model service; the benchmark client's EC2/GPU
+            # hardware is not the model-serving instance and must not be reported
+            # as if it were NVIDIA's backend hardware.
+            "instance_type": None if config.is_nvidia else config.resolved_instance_type(),
+            "tensor_parallel_size": None if config.is_nvidia else config.tensor_parallel_size,
+            "precision": None if config.is_nvidia else config.precision,
             "context_window": config.context_window or None,
         },
         "artifacts_produced": len(produced),

@@ -160,10 +160,15 @@ done
 [[ -z "$MODEL"    && ${#POSITIONAL[@]} -ge 2 ]] && MODEL="${POSITIONAL[1]}"
 [[ -z "$DATASET"  && ${#POSITIONAL[@]} -ge 3 ]] && DATASET="${POSITIONAL[2]}"
 
-# kiro-cli only drives Kiro's own managed models (no vllm/litellm/bedrock
-# routing), so agent=kiro forces provider=kiro -- the sole valid pairing. Do this
-# BEFORE the provider checks so `--agent kiro` works with or without --provider.
-[[ "$AGENT" == "kiro" ]] && PROVIDER="kiro"
+# kiro-cli only drives Kiro's own managed models. Preserve the convenience
+# default when no provider was supplied, but reject explicit incompatible routes
+# instead of silently changing the user's requested provider.
+if [[ "$AGENT" == "kiro" ]]; then
+    if [[ -n "$PROVIDER" && "$PROVIDER" != "kiro" ]]; then
+        die "agent=kiro cannot use provider=$PROVIDER; Kiro manages its own provider. Omit --provider or use --provider kiro."
+    fi
+    PROVIDER="kiro"
+fi
 
 # --- validate the three inputs ----------------------------------------------
 [[ -n "$PROVIDER" ]] || die "provider is required (bedrock | litellm | vllm | nvidia | kiro). See --help."

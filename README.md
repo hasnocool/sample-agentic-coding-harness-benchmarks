@@ -82,7 +82,7 @@ A vendor's benchmark reports how their model does on their tasks. A public leade
 
 Anthropic models direct on Bedrock, open-weight models on Bedrock through a LiteLLM proxy, models hosted by NVIDIA's NIM API, or a model you self-host on an EC2 GPU node with vLLM. All four paths run the same benchmark tasks and scoring; NVIDIA's hosted API is distinct from self-hosted NVIDIA GPU inference.
 
-**[Hosting paths](docs/hosting-paths.md)** · [NVIDIA hosted API setup](benchmarks/docs/path-nvidia-api.md)**
+**[Hosting paths](docs/hosting-paths.md)** · [NVIDIA hosted API setup](benchmarks/docs/path-nvidia-api.md)
 
 ### What a single benchmark run does
 

@@ -145,6 +145,7 @@ cd self-hosted/vllm/scripts && ./vllm-metrics.sh start && ./vllm-metrics.sh stat
 No local GPU server or proxy is needed. Keep the NVIDIA API key in the environment; never put it in a config file or command-line argument:
 
 ```bash
+cd benchmarks
 export NVIDIA_API_KEY="nvapi-..."
 uv run python scripts/nvidia_api.py --model {model}
 ```

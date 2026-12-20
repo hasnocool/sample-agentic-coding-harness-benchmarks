@@ -305,6 +305,7 @@ case "$PROVIDER" in
         uv run python scripts/nvidia_api.py --endpoint "$ENDPOINT" --model "$MODEL" \
             || die "NVIDIA API preflight failed. Verify the API key, model ID, account access, and endpoint availability."
         ok "NVIDIA model '$MODEL' authenticated and passed the tool-calling probe."
+        export NVIDIA_API_PREFLIGHT_VERIFIED_FOR="$MODEL|$ENDPOINT"
         ;;
     litellm)
         info "Path: open-weight models on Amazon Bedrock via the LiteLLM proxy (provider=endpoint at $ENDPOINT)."

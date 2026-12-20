@@ -4291,24 +4291,33 @@ def main() -> None:
         _dry_run(config, dataset, tasks)
         return
 
-    # The shell orchestrator probes NVIDIA before clearing old artifacts. Keep
-    # this second guard here as well so direct Python invocations cannot bypass
-    # model availability and function-calling verification.
+    # The shell orchestrator probes NVIDIA before clearing old artifacts and
+    # passes a model/endpoint-specific marker to avoid a duplicate API request.
+    # Direct Python invocations have no marker and perform the same probe here.
     if config.is_nvidia:
-        try:
-            probe = probe_model(
-                config.model or "",
-                api_key=config.resolved_api_key(),
-                endpoint=config.resolved_endpoint() or "",
+        endpoint = config.resolved_endpoint() or ""
+        verified_for = f"{config.model}|{endpoint}"
+        if os.environ.get("NVIDIA_API_PREFLIGHT_VERIFIED_FOR") != verified_for:
+            try:
+                probe = probe_model(
+                    config.model or "",
+                    api_key=config.resolved_api_key(),
+                    endpoint=endpoint,
+                )
+            except NvidiaApiError as exc:
+                logger.error("NVIDIA API preflight failed: %s", exc)
+                sys.exit(1)
+            logger.info(
+                "NVIDIA API preflight passed: model=%s tool_call_verified=%s",
+                probe["model"],
+                probe["tool_call_verified"],
             )
-        except NvidiaApiError as exc:
-            logger.error("NVIDIA API preflight failed: %s", exc)
-            sys.exit(1)
-        logger.info(
-            "NVIDIA API preflight passed: model=%s tool_call_verified=%s",
-            probe["model"],
-            probe["tool_call_verified"],
-        )
+        else:
+            logger.info(
+                "NVIDIA API preflight already passed for model=%s endpoint=%s",
+                config.model,
+                endpoint,
+            )
 
     if config.is_strands:
         try:

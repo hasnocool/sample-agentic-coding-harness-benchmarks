@@ -2354,6 +2354,7 @@ class NVIDIAEndpointAgentConfigTest(unittest.TestCase):
         self.assertEqual(provider["baseUrl"], "https://integrate.api.nvidia.com/v1")
         self.assertEqual(provider["apiKey"], "test-token")
         self.assertEqual(provider["models"][0]["id"], config.model)
+        self.assertTrue(provider["models"][0]["reasoning"])
         self.assertNotIn("cost", provider["models"][0])
         self.assertEqual(config_mode, 0o600)
 

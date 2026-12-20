@@ -657,7 +657,10 @@ def _write_omp_config(config: RunnerConfig, agent_dir: Path) -> None:
         "contextWindow": window,
         "maxTokens": config.max_output_tokens,
     }
-    if not config.is_nvidia:
+    if config.is_nvidia and "nemotron" in (config.model or "").lower():
+        model_entry["reasoning"] = True
+    elif not config.is_nvidia:
+        model_entry["reasoning"] = False
         model_entry["cost"] = {
             "input": 0,
             "output": 0,
